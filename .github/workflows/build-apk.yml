@@ -10,7 +10,7 @@ on:
 env:
   # Optional: direct link to the official Source Engine APK, used only if
   # srceng.zip does not contain engine.apk
-  ENGINE_APK_URL: "https://github.com/gmodutilities-netizen/GAPPLE/releases/download/v1/engine.apk"
+  ENGINE_APK_URL: ""
   APKTOOL_VERSION: "2.9.3"
   BUILD_TOOLS: "34.0.0"
 
@@ -74,8 +74,18 @@ jobs:
           curl -fL "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -o apktool.jar
           java -jar apktool.jar d -f engine.apk -o eng_dec
           java -jar apktool.jar d -f work/app/build/outputs/apk/debug/app-debug.apk -o our_dec
-          # put our launcher smali into the engine's smali
-          cp -r our_dec/smali/com eng_dec/smali/
+          ls our_dec
+          # our launcher code may sit in smali/, smali_classes2/, ... so search them all
+          found=0
+          for d in our_dec/smali*/com/gdroid/launcher; do
+            [ -d "$d" ] || continue
+            mkdir -p eng_dec/smali/com/gdroid
+            cp -r "$d" eng_dec/smali/com/gdroid/
+            found=1
+          done
+          if [ "$found" != 1 ]; then
+            echo "::error::launcher smali not found"; find our_dec -name '*.smali' | head -20; exit 1
+          fi
           test -f eng_dec/smali/com/gdroid/launcher/LauncherCheckActivity.smali
           python3 work/tools/patch_manifest.py eng_dec/AndroidManifest.xml our_dec/AndroidManifest.xml
           java -jar apktool.jar b eng_dec -o unsigned.apk
