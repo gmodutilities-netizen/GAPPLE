@@ -10,7 +10,7 @@ on:
 env:
   # Optional: direct link to the official Source Engine APK, used only if
   # srceng.zip does not contain engine.apk
-  ENGINE_APK_URL: ""
+  ENGINE_APK_URL: "https://github.com/gmodutilities-netizen/GAPPLE/releases/download/v1/engine.apk"
   APKTOOL_VERSION: "2.9.3"
   BUILD_TOOLS: "34.0.0"
 
