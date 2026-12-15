@@ -1,0 +1,97 @@
+# Paste this whole file into: .github/workflows/build-apk.yml
+# Repo needs only: srceng.zip (and this workflow).
+name: Build GDroid Launcher APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  # Optional: direct link to the official Source Engine APK, used only if
+  # srceng.zip does not contain engine.apk
+  ENGINE_APK_URL: ""
+  APKTOOL_VERSION: "2.9.3"
+  BUILD_TOOLS: "34.0.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Unpack srceng.zip
+        run: |
+          if [ ! -f srceng.zip ]; then echo "::error::srceng.zip not found in repo root"; exit 1; fi
+          rm -rf work && mkdir work
+          unzip -q srceng.zip -d work
+          # flatten if the zip had a single top-level folder
+          if [ "$(ls -1 work | wc -l)" = "1" ] && [ -d "work/$(ls -1 work)" ]; then
+            d="work/$(ls -1 work)"; mv "$d"/* work/ ; mv "$d"/.[!.]* work/ 2>/dev/null || true; rmdir "$d" || true
+          fi
+          for f in settings.gradle app/build.gradle tools/patch_manifest.py test/SrcengCheckTest.java; do
+            test -f "work/$f" || { echo "::error::srceng.zip is missing $f"; exit 1; }
+          done
+          ls -la work
+
+      - name: TEST - srceng folder check (garrysmod / platform / sourceengine layout)
+        working-directory: work
+        run: |
+          mkdir -p /tmp/t
+          javac -d /tmp/t app/src/main/java/com/gdroid/launcher/SrcengCheck.java test/SrcengCheckTest.java
+          java -cp /tmp/t SrcengCheckTest
+
+      - name: Android SDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;${BUILD_TOOLS}" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build checker/launcher classes (Gradle)
+        working-directory: work
+        run: gradle --no-daemon assembleDebug
+
+      - name: Get official Source Engine APK
+        run: |
+          if [ -f work/engine.apk ]; then
+            cp work/engine.apk engine.apk
+          elif [ -n "$ENGINE_APK_URL" ]; then
+            curl -fL "$ENGINE_APK_URL" -o engine.apk
+          else
+            echo "::error::No engine. Put engine.apk (official nillerusr Source Engine APK) inside srceng.zip, or set ENGINE_APK_URL."
+            exit 1
+          fi
+          unzip -l engine.apk | grep -E "lib/arm64-v8a/.*\.so" | head -5 || { echo "::error::engine.apk has no arm64 libs"; exit 1; }
+
+      - name: Merge launcher into engine APK (apktool)
+        run: |
+          curl -fL "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -o apktool.jar
+          java -jar apktool.jar d -f engine.apk -o eng_dec
+          java -jar apktool.jar d -f work/app/build/outputs/apk/debug/app-debug.apk -o our_dec
+          # put our launcher smali into the engine's smali
+          cp -r our_dec/smali/com eng_dec/smali/
+          test -f eng_dec/smali/com/gdroid/launcher/LauncherCheckActivity.smali
+          python3 work/tools/patch_manifest.py eng_dec/AndroidManifest.xml our_dec/AndroidManifest.xml
+          java -jar apktool.jar b eng_dec -o unsigned.apk
+
+      - name: Align + sign
+        run: |
+          BT="$ANDROID_HOME/build-tools/${BUILD_TOOLS}"
+          keytool -genkeypair -keystore ks.jks -storepass android -keypass android -alias key \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GDroid Launcher" >/dev/null
+          "$BT/zipalign" -p -f 4 unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
+            --out GDroid-Launcher.apk aligned.apk
+          "$BT/apksigner" verify GDroid-Launcher.apk
+          "$BT/aapt2" dump badging GDroid-Launcher.apk | grep -E "package:|launchable-activity" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GDroid-Launcher
+          path: GDroid-Launcher.apk
